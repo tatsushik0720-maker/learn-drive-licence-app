@@ -242,6 +242,22 @@ button.row:disabled:active{background:none}
 .unsure:active{opacity:.6}
 .unsure.on{background:var(--orange-fill);border-color:var(--orange-fill);color:#fff}
 .unsure-row+.marks{margin-top:10px}
+/* 試験日までの日数・今日やること・弱いところ */
+.goal{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;margin:2px 0 0;padding:14px 16px;border:0;border-radius:14px;background:#0b2a55;color:#fff;text-align:left}
+.goal:active{opacity:.8}
+.goal small{display:block;font-size:var(--foot);color:#b5d4f4}
+.goal b{display:block;font-size:1.65rem;font-weight:700;line-height:1.2}
+.goal-r{flex:none;text-align:right}
+.goal-r b{font-size:var(--title3);font-variant-numeric:tabular-nums}
+.goal-r b.ok{color:#7be29b}
+.step{flex:none;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--fill);color:var(--sub);font-size:var(--foot);font-weight:600}
+.step.now{background:var(--tint-fill);color:#fff}
+.step.done{background:#1f7a35;color:#fff}
+.meter{display:block;height:5px;margin-top:6px;border-radius:3px;background:var(--fill);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:3px;background:var(--orange-fill)}
+.val.weak{color:var(--orange)}
+.date-in{min-height:44px;margin:-8px 0;padding:0;border:0;background:none;color:var(--tint);font-size:16px;font-family:inherit;text-align:right}
+.row .seg{flex:1}
 </style>
 <style>
 html{position:fixed;top:0;right:0;bottom:0;left:0;height:auto;padding:0;overflow:hidden}
@@ -274,6 +290,8 @@ const READ_KEY = 'gakuka-textbook-read-v1';
 const HISTORY_KEY = 'gakuka-study-history-v1';   // 前の版と同じ名前。実施状況をそのまま引き継ぐ
 const SESSION_KEY = 'gakuka-study-session-v1';
 const BACKUP_KEY = 'gakuka-study-last-backup-v1';
+const GOAL_KEY = 'gakuka-study-goal-v1';       // 試験日と、受ける試験
+const DAILY_KEY = 'gakuka-study-daily-v1';     // その日の最初に残っていた、まちがいの数
 const REVIEW_KEY = 'gakuka-study-review-v1';   // まちがえた問題と、まよった問題
 const PASS = 90;
 const $ = s => document.querySelector(s);
@@ -317,10 +335,11 @@ const REVIEW_SETS = [['wrong', 'まちがい'], ['unsure', 'まよった']].flat
 const onePoint = kind => kind === '教科書' || kind === '復習';   // 1問1点で「◯問正解」と数える
 const setOf = name => SETS.find(s => s.name === name) || RANDOM.find(s => s.name === name) || CHAPTER_SETS.find(s => s.name === name) || REVIEW_SETS.find(s => s.name === name);
 // o は、セッションか記録。復習のセットは、選んだ問題（picks）の数で数える。o がなければ今たまっている数
-const questionCount = (t, o) => t.dynamic ? (o ? o.picks.q.length + o.picks.ill.length : reviewIds(t).length) : t.pool ? t.qCount + t.illCount : t.q.length + (t.ill ? t.ill.length : 0);
+const flex = t => !!(t.dynamic || t.fixed);   // 復習と章の練習は、10問だけでも全部でも解ける
+const questionCount = (t, o) => flex(t) && o ? o.picks.q.length + o.picks.ill.length : t.dynamic ? reviewIds(t).length : t.pool ? t.qCount + t.illCount : t.q.length + (t.ill ? t.ill.length : 0);
 function validPicks(def, picks) {
   const ok = (list, n, field) => Array.isArray(list) && (n === null || list.length === n) && list.every(p => { const t = Array.isArray(p) && SETS.find(s => s.name === p[0]); return !!t && !!(t[field] || [])[p[1]]; });
-  if (def.dynamic) return isObj(picks) && ok(picks.q, null, 'q') && ok(picks.ill, null, 'ill') && picks.q.length + picks.ill.length > 0;
+  if (flex(def)) return isObj(picks) && ok(picks.q, null, 'q') && ok(picks.ill, null, 'ill') && picks.q.length + picks.ill.length > 0;
   return isObj(picks) && ok(picks.q, def.qCount, 'q') && ok(picks.ill, def.illCount, 'ill');
 }
 
@@ -381,9 +400,12 @@ function pickFrom(pool, field, n, textOf) {
   }
   return out;
 }
-function makePicks(def) {
-  if (def.dynamic) { const p = { q: [], ill: [] }; reviewIds(def).forEach(id => { const x = idPick(id); (x.ill ? p.ill : p.q).push(x.pick); }); return p; }
-  if (def.fixed) return { q: def.fixed.q.map(p => p.slice()), ill: def.fixed.ill.map(p => p.slice()) };
+function makePicks(def, limit = 0) {
+  if (flex(def)) {
+    let all = def.dynamic ? reviewIds(def).map(idPick) : def.fixed.q.map(p => ({ ill: false, pick: p.slice() })).concat(def.fixed.ill.map(p => ({ ill: true, pick: p.slice() })));
+    if (limit && all.length > limit) all = shuffledOrder(all.length).slice(0, limit).sort((a, b) => a - b).map(i => all[i]);
+    return { q: all.filter(x => !x.ill).map(x => x.pick), ill: all.filter(x => x.ill).map(x => x.pick) };
+  }
   const pool = SETS.filter(t => t.kind === def.kind);
   return { q: pickFrom(pool, 'q', def.qCount, q => q.t), ill: def.illCount ? pickFrom(pool, 'ill', def.illCount, s => s.items.map(it => it.t).join()) : [] };
 }
@@ -395,7 +417,7 @@ function setFor(o) {
   return {
     name: def.name, kind: def.kind, minutes: def.minutes,
     q: o.picks.q.map(([n, i]) => ({ ...from(n).q[i], src: `${n} 問${i + 1}`, id: `${n}-${i + 1}` })),
-    ...((def.dynamic ? o.picks.ill.length : def.illCount) ? { ill: o.picks.ill.map(([n, i]) => ({ ...from(n).ill[i], src: `${n} 問${91 + i}`, id: `${n}-${91 + i}` })) } : {}),
+    ...((flex(def) ? o.picks.ill.length : def.illCount) ? { ill: o.picks.ill.map(([n, i]) => ({ ...from(n).ill[i], src: `${n} 問${91 + i}`, id: `${n}-${91 + i}` })) } : {}),
   };
 }
 // 画面の1枚ずつ。普通の問題は1問、イラスト問題は3小問で1枚
@@ -525,9 +547,75 @@ function setRow(t) {
   const val = st.best !== null ? `<span class="val ${st.best >= PASS ? 'pass' : ''}">${st.best >= PASS ? CHECK + ' ' : ''}最高 ${st.best}点</span>` : st.count ? `<span class="val">練習 ${st.count}回</span>` : '';
   return `<button class="row" data-set="${t.name}"><span class="main">${t.name}<small>${t.practiceOnly ? t.lead : `${t.lead || `${questionCount(t)}問`}・${t.minutes}分`}</small></span>${val}${CHEV}</button>`;
 }
-function reviewRows(list) {
+/* ---------- 試験日・今日やること・弱いところ ---------- */
+function readGoal() {
+  const v = load(GOAL_KEY, null), g = { date: '2026-12-07', kind: '本免許' };
+  if (isObj(v)) {
+    if (v.date === '' || (typeof v.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.date))) g.date = v.date;
+    if (['本免許', '仮免許'].includes(v.kind)) g.kind = v.kind;
+  }
+  return g;
+}
+function daysLeft(date) {
+  const [y, m, d] = date.split('-').map(Number), t = new Date();
+  return Math.round((new Date(y, m - 1, d) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 864e5);
+}
+const isToday = a => new Date(a.date).toDateString() === new Date().toDateString();
+// 問題がどの章のものか（章の練習に入っている問題から引く）
+const CH_OF = {};
+BOOK.forEach(c => {
+  c.q.forEach(([n, i]) => { const id = CANON[`${n}-${i + 1}`]; if (id && !CH_OF[id]) CH_OF[id] = c.id; });
+  c.ill.forEach(([n, i]) => { const id = CANON[`${n}-${91 + i}`]; if (id && !CH_OF[id]) CH_OF[id] = c.id; });
+});
+// 実施状況から、章ごとの正答率を出す。答えた問題が5問以上あり、まちがいのある章を、低い順に並べる
+function weakChapters() {
+  const stat = {};
+  try {
+    readHistory().forEach(a => {
+      const ids = slides(setFor(a)).map(sl => sl.id);
+      a.questions.forEach((q, i) => {
+        const ch = CH_OF[ids[i]];
+        if (!ch || q.correct === null) return;
+        const x = stat[ch] || (stat[ch] = { n: 0, ok: 0 });
+        x.n++; if (q.correct) x.ok++;
+      });
+    });
+  } catch {}
+  return BOOK.map(c => ({ c, set: chapterSet(c), ...(stat[c.id] || { n: 0, ok: 0 }) }))
+    .filter(x => x.set && x.n >= 5 && x.ok < x.n)
+    .map(x => ({ ...x, rate: Math.floor(x.ok / x.n * 100) }))
+    .sort((a, b) => a.rate - b.rate);
+}
+// 今日やること。受ける試験（本免許なら No）を中心に、まちがいの復習 → 模試 → まよった（なければ弱い分野）
+function todayPlan() {
+  const g = readGoal(), short = g.kind === '本免許' ? 'No' : '特', history = readHistory(), today = history.filter(isToday), r = readReview();
+  const count = list => Object.keys(r[list]).filter(id => ID_KIND[id] === g.kind).length;
+  const wrongN = count('wrong'), unsureN = count('unsure'), weak = weakChapters(), steps = [];
+  const day = new Date().toDateString();
+  let daily = load(DAILY_KEY, null);
+  if (!isObj(daily) || daily.day !== day || daily.kind !== g.kind || !Number.isInteger(daily.wrong)) { daily = { day, kind: g.kind, wrong: wrongN }; save(DAILY_KEY, daily); }
+  const less = daily.wrong - wrongN;
+  steps.push({ title: 'まちがいを復習', sub: wrongN ? `残り ${wrongN}問${less > 0 ? `・今日 ${less}問へった` : ''}` : 'まちがいは残っていません',
+    done: !wrongN || today.some(a => a.set === `${short}のまちがい`), run: wrongN ? () => openStart(`${short}のまちがい`, 'practice') : null });
+  const exams = history.filter(a => a.mode === 'exam' && a.kind === g.kind), todayExam = today.find(a => a.mode === 'exam' && a.kind === g.kind);
+  const cands = SETS.filter(t => t.kind === g.kind).map(t => ({ t, best: Math.max(-1, ...exams.filter(a => a.set === t.name).map(a => a.score)) })).sort((x, y) => x.best - y.best);
+  const pick = cands.length && cands[0].best < PASS ? cands[0].t : RANDOM.find(t => t.kind === g.kind);
+  steps.push({ title: '模試を1回', sub: todayExam ? `今日 ${todayExam.set} ${todayExam.score}点` : `${pick.name}・${pick.minutes}分・試験モード`, done: !!todayExam, run: () => openStart(pick.name, 'exam') });
+  if (unsureN) steps.push({ title: 'まよったを復習', sub: `${unsureN}問`, done: today.some(a => a.set === `${short}のまよった`), run: () => openStart(`${short}のまよった`, 'practice') });
+  else if (weak.length) steps.push({ title: '弱い分野を練習', sub: `${weak[0].c.title}・正答率 ${weak[0].rate}%`, done: today.some(a => a.kind === '教科書'), run: () => openStart(weak[0].set.name, 'practice') });
+  return { g, steps, weak, lastExam: exams[0] };
+}
+function goalCard(p) {
+  const g = p.g;
+  if (!g.date) return `<div class="list"><button class="row" id="setGoal"><span class="main">試験日を設定<small>残りの日数を出します</small></span>${CHEV}</button></div>`;
+  const d = daysLeft(g.date), [, m, day] = g.date.split('-').map(Number), last = p.lastExam;
+  const big = d > 0 ? `あと${d}日` : d === 0 ? '今日が試験です' : '試験日を過ぎました';
+  return `<button class="goal" id="setGoal" aria-label="${m}月${day}日の${g.kind}の試験。${big}。試験日を変える"><span><small>${m}月${day}日の${g.kind}の試験${d > 0 ? 'まで' : ''}</small><b>${big}</b></span>
+    ${last ? `<span class="goal-r"><small>直近の模試</small><b class="${last.score >= PASS ? 'ok' : ''}">${last.score}点</b></span>` : `<span class="goal-r"><small>合格ライン</small><b>${PASS}点</b></span>`}</button>`;
+}
+function reviewRows(list, first) {
   const r = readReview();
-  return REVIEW_SETS.filter(t => t.list === list).map(t => {
+  return REVIEW_SETS.filter(t => t.list === list).sort((a, b) => (b.src === first) - (a.src === first)).map(t => {
     const n = Object.keys(r[list]).filter(id => ID_KIND[id] === t.src).length;
     return `<button class="row" data-set="${t.name}" ${n ? '' : 'disabled'} aria-label="${t.name} ${n}問"><span class="main">${t.title}</span><span class="val">${n} 問</span>${CHEV}</button>`;
   }).join('');
@@ -545,30 +633,47 @@ function renderHome() {
     resume = `<h2 class="h">途中の問題</h2><div class="list"><button class="row" id="resume"><span class="main">${session.set} の続きから<small>${left}・${answeredCount(session)} / ${questionCount(setOf(session.set), session)} 問に回答ずみ</small></span>${CHEV}</button></div>`;
   }
   const group = kind => SETS.concat(RANDOM).filter(t => t.kind === kind).map(setRow).join('');
-  main.innerHTML = backupNotice() + resume + `<h2 class="h">仮免許</h2><div class="list">${group('仮免許')}</div><h2 class="h">本免許</h2><div class="list">${group('本免許')}</div><h2 class="h">現象</h2><div class="list">${group('現象')}</div>
-    <h2 class="h">まちがえた問題</h2><div class="list">${reviewRows('wrong')}</div><p class="foot">練習でも試験でも、まちがえた問題がここにたまります。2回続けて正解すると外れます。</p>
-    <h2 class="h">まよった問題</h2><div class="list">${reviewRows('unsure')}</div><p class="foot">問題の画面で「まよった」を押した問題がここにたまります。もう一度押すと外れます。</p>`;
+  const plan = todayPlan(), g = plan.g, next = plan.steps.findIndex(x => !x.done && x.run), other = g.kind === '本免許' ? '仮免許' : '本免許';
+  const label = kind => kind === g.kind ? `${kind}（${kind === '本免許' ? 'No' : '特'}）・試験と同じ形` : `${kind}の問題（${kind === '本免許' ? 'No' : '特・基礎の確認'}）`;
+  const stepRows = plan.steps.map((x, i) => `<button class="row" data-step="${i}" ${x.run ? '' : 'disabled'}><span class="step ${x.done ? 'done' : i === next ? 'now' : ''}" aria-hidden="true">${x.done ? CHECK : i + 1}</span><span class="main">${x.title}${x.done ? '（すんだ）' : ''}<small>${esc(x.sub)}</small></span>${CHEV}</button>`).join('');
+  const weakRows = plan.weak.slice(0, 3).map(x => `<button class="row" data-set="${esc(x.set.name)}"><span class="main">${esc(x.c.title)}<span class="meter"><i style="width:${x.rate}%"></i></span></span><span class="val weak">${x.rate}%</span>${CHEV}</button>`).join('');
+  main.innerHTML = backupNotice() + goalCard(plan) + resume + `<h2 class="h">今日やること</h2><div class="list">${stepRows}</div>
+    ${next >= 0 ? `<button class="btn" id="goNext">${plan.steps.some(x => x.done) ? 'つづきを始める' : '今日の分を始める'}</button>` : '<p class="foot">今日の分は終わりました。</p>'}
+    <p class="foot">順番どおりでなくても、何回でも解けます。下のセットも好きなだけ解けます。</p>
+    ${weakRows ? `<h2 class="h">弱いところ（正答率の低い分野）</h2><div class="list">${weakRows}</div><p class="foot">押すと、その分野の問題を練習できます。</p>` : ''}
+    <h2 class="h">${label(g.kind)}</h2><div class="list">${group(g.kind)}</div>
+    <h2 class="h">まちがえた問題</h2><div class="list">${reviewRows('wrong', g.kind)}</div><p class="foot">練習でも試験でも、まちがえた問題がここにたまります。2回続けて正解すると外れます。</p>
+    <h2 class="h">まよった問題</h2><div class="list">${reviewRows('unsure', g.kind)}</div><p class="foot">問題の画面で「まよった」を押した問題がここにたまります。もう一度押すと外れます。</p>
+    <h2 class="h">現象</h2><div class="list">${group('現象')}</div>
+    <h2 class="h">${label(other)}</h2><div class="list">${group(other)}</div>`;
+  main.querySelectorAll('[data-step]').forEach(b => b.onclick = () => plan.steps[+b.dataset.step].run());
+  if ($('#goNext')) $('#goNext').onclick = () => plan.steps[next].run();
+  $('#setGoal').onclick = () => { tab = 'settings'; view = null; render(); };
   if ($('#resume')) $('#resume').onclick = () => { view = { type: 'exam' }; render(); };
   if ($('#goBackup')) $('#goBackup').onclick = exportBackup;
   main.querySelectorAll('[data-set]').forEach(b => b.onclick = () => openStart(b.dataset.set));
 }
 function answeredCount(s) { return slides(setFor(s)).filter(sl => slideDone(sl, s.answers)).length; }
 
+let limitChoice = 10;   // 復習と章の練習で、10問だけ出すか（10）、全部出すか（0）
 function openStart(name, mode = 'exam') {
   const t = setOf(name);
   if (t.practiceOnly) mode = 'practice';
+  const total = questionCount(t), canLimit = flex(t) && total > 10, limit = canLimit && limitChoice ? 10 : 0;
   const note = mode === 'exam' ? `時間を計ります。${t.minutes}分たつと自動で採点し、正解と解説は終わってから見られます。` : '時間は計りません。問題はランダムな順番で出て、答えるたびに正解と解説が出ます。';
   const warn = session ? `<p class="sh-warn">始めると、途中の ${session.set} は消えます。</p>` : '';
   openSheet(`<div class="sh-bar"><button class="bar-btn" id="cancel">キャンセル</button><h2>${t.kind === t.name || t.name.startsWith(t.kind) ? t.name : `${t.kind} ${t.name}`}</h2><span></span></div>
-    <p class="sh-info">${t.practiceOnly ? `${questionCount(t)}問・練習のみ` : `${questionCount(t)}問・${t.minutes}分・${PASS}点以上で合格`}</p>
+    <p class="sh-info">${t.practiceOnly ? `${limit || total}問・練習のみ` : `${questionCount(t)}問・${t.minutes}分・${PASS}点以上で合格`}</p>
     ${t.practiceOnly ? '' : `<div class="seg" role="group" aria-label="モード"><button data-m="exam" class="${mode === 'exam' ? 'on' : ''}" aria-pressed="${mode === 'exam'}">試験モード</button><button data-m="practice" class="${mode === 'practice' ? 'on' : ''}" aria-pressed="${mode === 'practice'}">練習モード</button></div>`}
-    <p class="sh-note">${t.dynamic ? (t.list === 'wrong' ? 'たまっている問題を全部出します。2回続けて正解した問題は、ここから外れます。' : 'たまっている問題を全部出します。「まよった」をもう一度押した問題は、ここから外れます。') : t.fixed ? 'この章の問題を全部出します。' : t.pool ? `${t.lead}を選びます。始めるたびに問題が変わります。` : ''}${note}</p>${warn}
+    ${canLimit ? `<div class="seg" role="group" aria-label="問題の数"><button data-l="10" class="${limit ? 'on' : ''}" aria-pressed="${!!limit}">10問だけ</button><button data-l="0" class="${limit ? '' : 'on'}" aria-pressed="${!limit}">全部（${total}問）</button></div>` : ''}
+    <p class="sh-note">${t.dynamic ? `たまっている問題${limit ? 'から10問を選んで' : 'を全部'}出します。${t.list === 'wrong' ? '2回続けて正解した問題は、ここから外れます。' : '「まよった」をもう一度押した問題は、ここから外れます。'}` : t.fixed ? `この章の問題${limit ? 'から10問を選んで' : 'を全部'}出します。` : t.pool ? `${t.lead}を選びます。始めるたびに問題が変わります。` : ''}${note}</p>${warn}
     <button class="btn" id="go">始める</button>`);
   $('#sheet').querySelectorAll('[data-m]').forEach(b => b.onclick = () => openStart(name, b.dataset.m));
+  $('#sheet').querySelectorAll('[data-l]').forEach(b => b.onclick = () => { limitChoice = +b.dataset.l; openStart(name, mode); });
   $('#cancel').onclick = closeSheet;
   $('#go').onclick = () => {
     session = { set: name, mode, answers: {}, index: 0, endAt: mode === 'exam' ? Date.now() + t.minutes * 60000 : null };
-    if (t.pool) session.picks = makePicks(t);
+    if (t.pool) session.picks = makePicks(t, limit);
     if (t.dynamic && !validPicks(t, session.picks)) { session = null; drop(SESSION_KEY); closeSheet(); render(); toast('出す問題がありません。'); return; }
     if (mode === 'practice') session.order = shuffledOrder(questionCount(t, session));
     saveSession();
@@ -859,7 +964,13 @@ function confirmDeleteAll() {
 function renderSettings() {
   largeHeader('設定');
   const count = readHistory().length, last = load(BACKUP_KEY, null);
-  main.innerHTML = `<h2 class="h">バックアップ</h2><div class="list">
+  const goal = readGoal();
+  main.innerHTML = `<h2 class="h">試験</h2><div class="list">
+      <label class="row row-info"><span>試験日</span><input class="date-in" id="goalDate" type="date" value="${goal.date}" aria-label="試験日"></label>
+      <div class="row"><div class="seg" role="group" aria-label="受ける試験">${['本免許', '仮免許'].map(k => `<button data-k="${k}" class="${goal.kind === k ? 'on' : ''}" aria-pressed="${goal.kind === k}">${k}</button>`).join('')}</div></div>
+      ${goal.date ? '<button class="row action" id="goalClear">試験日を消す</button>' : ''}</div>
+    <p class="foot">問題タブに、試験までの日数と今日やることを出します。受ける試験に合わせて、出すセットが変わります。</p>
+    <h2 class="h">バックアップ</h2><div class="list">
       <div class="row row-info"><span>記録</span><span class="val">${count} 件</span></div>
       <div class="row row-info"><span>最後の保存</span><span class="val">${last ? new Date(last).toLocaleDateString('ja-JP') : 'なし'}</span></div>
       <button class="row action" id="backup">バックアップを保存</button>
@@ -876,6 +987,10 @@ function renderSettings() {
   $('#restore').onclick = () => $('#restoreFile').click();
   $('#delAll').onclick = confirmDeleteAll;
   $('#delReview').onclick = confirmDeleteReview;
+  const setGoal = change => { const y = main.scrollTop; if (!save(GOAL_KEY, { ...readGoal(), ...change })) toast('保存できませんでした。'); renderSettings(); main.scrollTop = y; };
+  $('#goalDate').onchange = e => { if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) setGoal({ date: e.target.value }); };
+  main.querySelectorAll('[data-k]').forEach(b => b.onclick = () => setGoal({ kind: b.dataset.k }));
+  if ($('#goalClear')) $('#goalClear').onclick = () => setGoal({ date: '' });
 }
 function confirmDeleteReview() {
   const before = readReview(), n = Object.keys(before.wrong).length + Object.keys(before.unsure).length;
@@ -912,7 +1027,7 @@ function downloadFile(file) {
   markBackedUp();
 }
 function exportBackup() {
-  const payload = { app: 'gakuka-study-history', version: 1, exportedAt: new Date().toISOString(), attempts: readHistory(), textbookRead: readMarks(), review: readReview() };
+  const payload = { app: 'gakuka-study-history', version: 1, exportedAt: new Date().toISOString(), attempts: readHistory(), textbookRead: readMarks(), review: readReview(), goal: readGoal() };
   const name = `gakuka-study-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(payload, null, 2)], name, { type: 'application/json' });
   if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -923,7 +1038,7 @@ function checkAttempt(a) {
   const t = a && setOf(a.set);
   if (!t || !hasSet(a) || !['exam', 'practice'].includes(a.mode) || !Number.isFinite(Date.parse(a.date)) || !Array.isArray(a.questions)) throw Error('読み込めない記録が入っています。');
   if (t.practiceOnly && a.mode !== 'practice') throw Error('練習のみのセットに試験の記録が入っています。');
-  const nq = t.dynamic ? a.picks.q.length : t.pool ? t.qCount : t.q.length;
+  const nq = flex(t) ? a.picks.q.length : t.pool ? t.qCount : t.q.length;
   if (a.questions.length !== questionCount(t, a) || !Number.isInteger(a.score) || a.score < 0) throw Error('記録の問題数か得点が正しくありません。');
   a.questions.forEach((q, i) => {
     const ill = i >= nq, number = ill ? 91 + i - nq : i + 1;
@@ -960,6 +1075,7 @@ $('#restoreFile').onchange = async e => {
     if (isObj(data.review)) mergeReview(review, data.review);
     else fresh.slice().sort((a, b) => Date.parse(a.date) - Date.parse(b.date)).forEach(a => { try { applyAttempt(review, a); } catch {} });
     writeReview(review);
+    if (isObj(data.goal) && load(GOAL_KEY, null) === null) save(GOAL_KEY, data.goal);   // 読むときに readGoal が形を確かめる
     rescoreHistory();
     render();
     toast(`${fresh.length} 件を戻しました。${incoming.length - fresh.length ? `${incoming.length - fresh.length} 件はすでにあります。` : ''}`);
