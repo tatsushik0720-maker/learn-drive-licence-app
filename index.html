@@ -10,8 +10,8 @@
 <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icon-180.png">
-<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png?v=21f60bcc">
+<link rel="icon" href="icon-192.png?v=21f60bcc">
 <style>:root{color-scheme:light}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
 <title>学科試験トレーニング</title>
 <style>
@@ -21,13 +21,13 @@
   --bg:#f2f2f7;--card:#fff;--fill:rgba(118,118,128,.12);--press:rgba(60,60,67,.12);
   --ink:#000;--sub:#636366;--ter:#aeaeb2;--sep:rgba(60,60,67,.29);
   --tint:#0058b8;--tint-fill:#0062cc;--tint-soft:rgba(0,98,204,.12);
-  --green:#1f7a35;--green-soft:rgba(36,138,61,.14);--red:#c4001a;--red-soft:rgba(215,0,21,.1);
+  --orange:#a34a00;--orange-fill:#b35100;--green:#1f7a35;--green-soft:rgba(36,138,61,.14);--red:#c4001a;--red-soft:rgba(215,0,21,.1);
   --large:2rem;--title2:1.294rem;--title3:1.176rem;--body:1rem;--sub-t:.882rem;--foot:.765rem;--cap:.706rem}
 @media(prefers-color-scheme:dark){:root{
   --bg:#000;--card:#1c1c1e;--fill:rgba(118,118,128,.24);--press:rgba(235,235,245,.14);
   --ink:#fff;--sub:#aeaeb2;--ter:#636366;--sep:rgba(84,84,88,.65);
   --tint:#409cff;--tint-fill:#0a6cdf;--tint-soft:rgba(64,156,255,.15);
-  --green:#30d158;--green-soft:rgba(48,209,88,.18);--red:#ff6961;--red-soft:rgba(255,69,58,.2)}}
+  --orange:#ff9f0a;--orange-fill:#a85a00;--green:#30d158;--green-soft:rgba(48,209,88,.18);--red:#ff6961;--red-soft:rgba(255,69,58,.2)}}
 @media(prefers-contrast:more){:root{--sub:#3a3a3c;--sep:rgba(60,60,67,.5)}}
 @media(prefers-contrast:more) and (prefers-color-scheme:dark){:root{--sub:#d1d1d6;--sep:rgba(235,235,245,.5)}}
 [hidden]{display:none!important}
@@ -233,6 +233,15 @@ mark{background:rgba(255,204,0,.45);color:inherit;border-radius:3px;padding:0 1p
 .chap-nav button:active{opacity:.6}
 .chap-nav button:disabled{color:var(--ter)}
 .val.read{color:var(--green)}
+/* 復習（まちがい・まよった） */
+button.row:disabled{cursor:default}
+button.row:disabled .main,button.row:disabled .chev{opacity:.4}
+button.row:disabled:active{background:none}
+.unsure-row{display:flex;justify-content:flex-end;margin-top:12px}
+.unsure{min-height:44px;padding:6px 16px;border:1.5px solid var(--orange);border-radius:22px;background:none;color:var(--orange);font-size:var(--sub-t);font-weight:600}
+.unsure:active{opacity:.6}
+.unsure.on{background:var(--orange-fill);border-color:var(--orange-fill);color:#fff}
+.unsure-row+.marks{margin-top:10px}
 </style>
 <style>
 html{position:fixed;top:0;right:0;bottom:0;left:0;height:auto;padding:0;overflow:hidden}
@@ -265,6 +274,7 @@ const READ_KEY = 'gakuka-textbook-read-v1';
 const HISTORY_KEY = 'gakuka-study-history-v1';   // 前の版と同じ名前。実施状況をそのまま引き継ぐ
 const SESSION_KEY = 'gakuka-study-session-v1';
 const BACKUP_KEY = 'gakuka-study-last-backup-v1';
+const REVIEW_KEY = 'gakuka-study-review-v1';   // まちがえた問題と、まよった問題
 const PASS = 90;
 const $ = s => document.querySelector(s);
 const main = $('#main'), topIn = $('#topIn'), tabs = $('#tabs');
@@ -300,12 +310,64 @@ const CHAPTER_SETS = BOOK.filter(c => c.q.length + c.ill.length).map(c => ({
   name: `教科書・${c.title}`, kind: '教科書', minutes: 0, pool: true, practiceOnly: true, chapter: c.id,
   fixed: { q: c.q, ill: c.ill }, qCount: c.q.length, illCount: c.ill.length, lead: `${c.q.length + c.ill.length}問・練習のみ`,
 }));
-const setOf = name => SETS.find(s => s.name === name) || RANDOM.find(s => s.name === name) || CHAPTER_SETS.find(s => s.name === name);
-const questionCount = t => t.pool ? t.qCount + t.illCount : t.q.length + (t.ill ? t.ill.length : 0);
+// 復習のセット。まちがえた問題・まよった問題を、特・No・現象ごとに全部出す。問題数はそのときどきで変わる（dynamic）
+const REVIEW_SETS = [['wrong', 'まちがい'], ['unsure', 'まよった']].flatMap(([list, label]) =>
+  [['仮免許', '特', '特（仮免許）'], ['本免許', 'No', 'No（本免許）'], ['現象', '現象', '現象']].map(([src, short, title]) =>
+    ({ name: `${short}の${label}`, kind: '復習', minutes: 0, pool: true, practiceOnly: true, dynamic: true, list, src, title })));
+const onePoint = kind => kind === '教科書' || kind === '復習';   // 1問1点で「◯問正解」と数える
+const setOf = name => SETS.find(s => s.name === name) || RANDOM.find(s => s.name === name) || CHAPTER_SETS.find(s => s.name === name) || REVIEW_SETS.find(s => s.name === name);
+// o は、セッションか記録。復習のセットは、選んだ問題（picks）の数で数える。o がなければ今たまっている数
+const questionCount = (t, o) => t.dynamic ? (o ? o.picks.q.length + o.picks.ill.length : reviewIds(t).length) : t.pool ? t.qCount + t.illCount : t.q.length + (t.ill ? t.ill.length : 0);
 function validPicks(def, picks) {
-  const ok = (list, n, field) => Array.isArray(list) && list.length === n && list.every(p => { const t = Array.isArray(p) && SETS.find(s => s.name === p[0]); return !!t && !!(t[field] || [])[p[1]]; });
+  const ok = (list, n, field) => Array.isArray(list) && (n === null || list.length === n) && list.every(p => { const t = Array.isArray(p) && SETS.find(s => s.name === p[0]); return !!t && !!(t[field] || [])[p[1]]; });
+  if (def.dynamic) return isObj(picks) && ok(picks.q, null, 'q') && ok(picks.ill, null, 'ill') && picks.q.length + picks.ill.length > 0;
   return isObj(picks) && ok(picks.q, def.qCount, 'q') && ok(picks.ill, def.illCount, 'ill');
 }
+
+/* ---------- まちがえた問題・まよった問題 ---------- */
+// 問題の名前は「No1-13」。イラスト問題は3小問まとめて「No1-91」。
+// 同じ免許の中で、文も図も同じ問題は1つにまとめる（CANON が代表の名前を返す）
+const CANON = {}, ID_KIND = {};
+{
+  const seen = {};
+  SETS.forEach(t => {
+    const map = seen[t.kind] || (seen[t.kind] = new Map());
+    const put = (id, key) => { if (!map.has(key)) map.set(key, id); CANON[id] = map.get(key); ID_KIND[id] = t.kind; };
+    t.q.forEach((q, i) => put(`${t.name}-${i + 1}`, `q|${q.t}|${q.img || ''}`));
+    (t.ill || []).forEach((s, i) => put(`${t.name}-${91 + i}`, `i|${s.items.map(x => x.t).join('|')}|${s.img}`));
+  });
+}
+function idPick(id) { const m = /^(.+)-(\d+)$/.exec(id), n = +m[2]; return n > 90 ? { ill: true, pick: [m[1], n - 91] } : { ill: false, pick: [m[1], n - 1] }; }
+// wrong は「名前 → 続けて正解した回数（0 か 1）」、unsure は「名前 → 印を付けた日時」
+function cleanReview(v) {
+  const out = { wrong: {}, unsure: {} };
+  if (!isObj(v)) return out;
+  if (isObj(v.wrong)) Object.entries(v.wrong).forEach(([id, n]) => { if (CANON[id] === id && (n === 0 || n === 1)) out.wrong[id] = n; });
+  if (isObj(v.unsure)) Object.entries(v.unsure).forEach(([id, d]) => { if (CANON[id] === id && typeof d === 'string') out.unsure[id] = d; });
+  return out;
+}
+function readReview() {
+  const raw = load(REVIEW_KEY, null);
+  if (raw !== null) return cleanReview(raw);
+  // 初めてのときは、残っている実施状況を古い順にたどって作る
+  const r = cleanReview(null);
+  try { readHistory().sort((a, b) => Date.parse(a.date) - Date.parse(b.date)).forEach(a => applyAttempt(r, a)); } catch {}
+  save(REVIEW_KEY, r);
+  return r;
+}
+const writeReview = r => save(REVIEW_KEY, r);
+// まちがえたら入れる（数え直し）。入っている問題は、2回続けて正解したら外す
+function applyResult(r, id, correct) {
+  if (!id) return;
+  if (correct === false) r.wrong[id] = 0;
+  else if (correct === true && id in r.wrong) { if (++r.wrong[id] >= 2) delete r.wrong[id]; }
+}
+// 1回ぶんの記録を反映する。答えていない問題は、試験のときだけまちがいに数える
+function applyAttempt(r, a) {
+  const ids = slides(setFor(a)).map(sl => sl.id);
+  a.questions.forEach((q, i) => { const c = q.correct === null ? (a.mode === 'exam' ? false : null) : q.correct; if (c !== null) applyResult(r, ids[i], c); });
+}
+const reviewIds = def => Object.keys(readReview()[def.list]).filter(id => ID_KIND[id] === def.src);
 const hasSet = o => { const t = setOf(o.set); return !!t && (!t.pool || validPicks(t, o.picks)); };
 // 同じ文の問題が別のセットにもあるので、1回の中で重ならないように選ぶ
 function pickFrom(pool, field, n, textOf) {
@@ -320,6 +382,7 @@ function pickFrom(pool, field, n, textOf) {
   return out;
 }
 function makePicks(def) {
+  if (def.dynamic) { const p = { q: [], ill: [] }; reviewIds(def).forEach(id => { const x = idPick(id); (x.ill ? p.ill : p.q).push(x.pick); }); return p; }
   if (def.fixed) return { q: def.fixed.q.map(p => p.slice()), ill: def.fixed.ill.map(p => p.slice()) };
   const pool = SETS.filter(t => t.kind === def.kind);
   return { q: pickFrom(pool, 'q', def.qCount, q => q.t), ill: def.illCount ? pickFrom(pool, 'ill', def.illCount, s => s.items.map(it => it.t).join()) : [] };
@@ -331,14 +394,14 @@ function setFor(o) {
   const from = t => SETS.find(s => s.name === t);
   return {
     name: def.name, kind: def.kind, minutes: def.minutes,
-    q: o.picks.q.map(([n, i]) => ({ ...from(n).q[i], src: `${n} 問${i + 1}` })),
-    ...(def.illCount ? { ill: o.picks.ill.map(([n, i]) => ({ ...from(n).ill[i], src: `${n} 問${91 + i}` })) } : {}),
+    q: o.picks.q.map(([n, i]) => ({ ...from(n).q[i], src: `${n} 問${i + 1}`, id: `${n}-${i + 1}` })),
+    ...((def.dynamic ? o.picks.ill.length : def.illCount) ? { ill: o.picks.ill.map(([n, i]) => ({ ...from(n).ill[i], src: `${n} 問${91 + i}`, id: `${n}-${91 + i}` })) } : {}),
   };
 }
 // 画面の1枚ずつ。普通の問題は1問、イラスト問題は3小問で1枚
 function slides(t) {
-  const list = t.q.map((q, i) => ({ number: i + 1, keys: [String(i + 1)], q }));
-  (t.ill || []).forEach((s, i) => list.push({ number: 91 + i, keys: [1, 2, 3].map(j => `${91 + i}-${j}`), scene: s }));
+  const list = t.q.map((q, i) => ({ number: i + 1, keys: [String(i + 1)], q, id: CANON[q.id || `${t.name}-${i + 1}`] }));
+  (t.ill || []).forEach((s, i) => list.push({ number: 91 + i, keys: [1, 2, 3].map(j => `${91 + i}-${j}`), scene: s, id: CANON[s.id || `${t.name}-${91 + i}`] }));
   return list;
 }
 // 解く順に並べた問題。練習モードは始めるときに混ぜた順番（order）を使う
@@ -358,7 +421,7 @@ function expected(t, key) {
 function slideDone(sl, answers) { return sl.keys.every(k => answers[k]); }
 
 function makeAttempt(s) {
-  const t = setFor(s), special = !t.ill, book = t.kind === '教科書', questions = [];
+  const t = setFor(s), special = !t.ill, book = onePoint(t.kind), questions = [];
   t.q.forEach((q, i) => {
     const n = i + 1, given = s.answers[n] || null, ok = given === q.a, max = book ? 1 : special ? 2 : 1;
     questions.push({ number: n, answered: !!given, answer: given, correctAnswer: q.a, correct: given ? ok : null, points: ok ? max : 0, maxPoints: max });
@@ -462,6 +525,13 @@ function setRow(t) {
   const val = st.best !== null ? `<span class="val ${st.best >= PASS ? 'pass' : ''}">${st.best >= PASS ? CHECK + ' ' : ''}最高 ${st.best}点</span>` : st.count ? `<span class="val">練習 ${st.count}回</span>` : '';
   return `<button class="row" data-set="${t.name}"><span class="main">${t.name}<small>${t.practiceOnly ? t.lead : `${t.lead || `${questionCount(t)}問`}・${t.minutes}分`}</small></span>${val}${CHEV}</button>`;
 }
+function reviewRows(list) {
+  const r = readReview();
+  return REVIEW_SETS.filter(t => t.list === list).map(t => {
+    const n = Object.keys(r[list]).filter(id => ID_KIND[id] === t.src).length;
+    return `<button class="row" data-set="${t.name}" ${n ? '' : 'disabled'} aria-label="${t.name} ${n}問"><span class="main">${t.title}</span><span class="val">${n} 問</span>${CHEV}</button>`;
+  }).join('');
+}
 function backupNotice() {
   const count = readHistory().length, last = load(BACKUP_KEY, null);
   if (!count || (last && Date.now() - Date.parse(last) < 30 * 864e5)) return '';
@@ -472,10 +542,12 @@ function renderHome() {
   let resume = '';
   if (session) {
     const left = session.mode === 'exam' ? `残り ${fmtClock(remaining(session))}` : '練習';
-    resume = `<h2 class="h">途中の問題</h2><div class="list"><button class="row" id="resume"><span class="main">${session.set} の続きから<small>${left}・${answeredCount(session)} / ${questionCount(setOf(session.set))} 問に回答ずみ</small></span>${CHEV}</button></div>`;
+    resume = `<h2 class="h">途中の問題</h2><div class="list"><button class="row" id="resume"><span class="main">${session.set} の続きから<small>${left}・${answeredCount(session)} / ${questionCount(setOf(session.set), session)} 問に回答ずみ</small></span>${CHEV}</button></div>`;
   }
   const group = kind => SETS.concat(RANDOM).filter(t => t.kind === kind).map(setRow).join('');
-  main.innerHTML = backupNotice() + resume + `<h2 class="h">仮免許</h2><div class="list">${group('仮免許')}</div><h2 class="h">本免許</h2><div class="list">${group('本免許')}</div><h2 class="h">現象</h2><div class="list">${group('現象')}</div>`;
+  main.innerHTML = backupNotice() + resume + `<h2 class="h">仮免許</h2><div class="list">${group('仮免許')}</div><h2 class="h">本免許</h2><div class="list">${group('本免許')}</div><h2 class="h">現象</h2><div class="list">${group('現象')}</div>
+    <h2 class="h">まちがえた問題</h2><div class="list">${reviewRows('wrong')}</div><p class="foot">練習でも試験でも、まちがえた問題がここにたまります。2回続けて正解すると外れます。</p>
+    <h2 class="h">まよった問題</h2><div class="list">${reviewRows('unsure')}</div><p class="foot">問題の画面で「まよった」を押した問題がここにたまります。もう一度押すと外れます。</p>`;
   if ($('#resume')) $('#resume').onclick = () => { view = { type: 'exam' }; render(); };
   if ($('#goBackup')) $('#goBackup').onclick = exportBackup;
   main.querySelectorAll('[data-set]').forEach(b => b.onclick = () => openStart(b.dataset.set));
@@ -490,14 +562,15 @@ function openStart(name, mode = 'exam') {
   openSheet(`<div class="sh-bar"><button class="bar-btn" id="cancel">キャンセル</button><h2>${t.kind === t.name || t.name.startsWith(t.kind) ? t.name : `${t.kind} ${t.name}`}</h2><span></span></div>
     <p class="sh-info">${t.practiceOnly ? `${questionCount(t)}問・練習のみ` : `${questionCount(t)}問・${t.minutes}分・${PASS}点以上で合格`}</p>
     ${t.practiceOnly ? '' : `<div class="seg" role="group" aria-label="モード"><button data-m="exam" class="${mode === 'exam' ? 'on' : ''}" aria-pressed="${mode === 'exam'}">試験モード</button><button data-m="practice" class="${mode === 'practice' ? 'on' : ''}" aria-pressed="${mode === 'practice'}">練習モード</button></div>`}
-    <p class="sh-note">${t.fixed ? 'この章の問題を全部出します。' : t.pool ? `${t.lead}を選びます。始めるたびに問題が変わります。` : ''}${note}</p>${warn}
+    <p class="sh-note">${t.dynamic ? (t.list === 'wrong' ? 'たまっている問題を全部出します。2回続けて正解した問題は、ここから外れます。' : 'たまっている問題を全部出します。「まよった」をもう一度押した問題は、ここから外れます。') : t.fixed ? 'この章の問題を全部出します。' : t.pool ? `${t.lead}を選びます。始めるたびに問題が変わります。` : ''}${note}</p>${warn}
     <button class="btn" id="go">始める</button>`);
   $('#sheet').querySelectorAll('[data-m]').forEach(b => b.onclick = () => openStart(name, b.dataset.m));
   $('#cancel').onclick = closeSheet;
   $('#go').onclick = () => {
     session = { set: name, mode, answers: {}, index: 0, endAt: mode === 'exam' ? Date.now() + t.minutes * 60000 : null };
     if (t.pool) session.picks = makePicks(t);
-    if (mode === 'practice') session.order = shuffledOrder(questionCount(t));
+    if (t.dynamic && !validPicks(t, session.picks)) { session = null; drop(SESSION_KEY); closeSheet(); render(); toast('出す問題がありません。'); return; }
+    if (mode === 'practice') session.order = shuffledOrder(questionCount(t, session));
     saveSession();
     view = { type: 'exam' };
     render();
@@ -515,6 +588,17 @@ function feedback(t, key, explanation) {
   if (session.mode !== 'practice' || !session.answers[key]) return '';
   const right = expected(t, key), ok = session.answers[key] === right;
   return `<div class="fb ${ok ? '' : 'ng'}"><b>${ok ? CHECK + ' 正解' : CROSS + ' 不正解'}</b>・正答は ${right}<p>${esc(explanation)}</p></div>`;
+}
+function unsureButton(sl) {
+  const on = !!readReview().unsure[sl.id];
+  return `<div class="unsure-row"><button class="unsure ${on ? 'on' : ''}" id="unsureBtn" aria-pressed="${on}">${on ? CHECK + ' まよった' : 'まよった'}</button></div>`;
+}
+function toggleUnsure(sl) {
+  const r = readReview(), y = main.scrollTop;
+  if (r.unsure[sl.id]) delete r.unsure[sl.id]; else r.unsure[sl.id] = new Date().toISOString();
+  if (!writeReview(r)) { toast('保存できませんでした。'); return; }
+  render();
+  main.scrollTop = y;
 }
 function renderExam() {
   const s = session;
@@ -539,13 +623,14 @@ function renderExam() {
   if (sl.q) {
     main.innerHTML = `<div class="q-no">${s.order ? `${pos}問目 / ${list.length}（${sl.q.src || `問題番号 ${sl.number}`}）` : `問題 ${sl.number} / ${list.length}${sl.q.src ? `（${sl.q.src}）` : ''}`}</div><p class="q-text">${esc(sl.q.t)}</p>
       ${sl.q.img ? `<img class="q-img" src="${sl.q.img}" alt="問題${sl.number}の標識や図">` : ''}
-      ${markButtons(sl.keys[0], s.mode === 'practice' && !!s.answers[sl.keys[0]])}${feedback(t, sl.keys[0], sl.q.e)}`;
+      ${unsureButton(sl)}${markButtons(sl.keys[0], s.mode === 'practice' && !!s.answers[sl.keys[0]])}${feedback(t, sl.keys[0], sl.q.e)}`;
   } else {
-    main.innerHTML = `<div class="q-no">${s.order ? `${pos}問目・` : ''}イラスト問題 ${sl.scene.src || sl.number}（3つとも正解で${t.kind === '教科書' ? '1問正解' : '2点'}）</div><p class="q-text">${esc(sl.scene.stem)}</p>
-      <img class="q-img wide" src="${sl.scene.img}" alt="問題${sl.number}のイラスト">
+    main.innerHTML = `<div class="q-no">${s.order ? `${pos}問目・` : ''}イラスト問題 ${sl.scene.src || sl.number}（3つとも正解で${onePoint(t.kind) ? '1問正解' : '2点'}）</div><p class="q-text">${esc(sl.scene.stem)}</p>
+      <img class="q-img wide" src="${sl.scene.img}" alt="問題${sl.number}のイラスト">${unsureButton(sl)}
       ${sl.scene.items.map((it, j) => `<div class="item"><p class="q-text"><b>問${j + 1}</b> ${esc(it.t)}</p>${markButtons(sl.keys[j], s.mode === 'practice' && !!s.answers[sl.keys[j]])}${feedback(t, sl.keys[j], it.e)}</div>`).join('')}`;
   }
   main.querySelectorAll('.mark').forEach(b => b.onclick = () => answer(b.dataset.k, b.dataset.v));
+  $('#unsureBtn').onclick = () => toggleUnsure(sl);
   tabs.className = 'tabs nav';
   const last = s.index === list.length - 1;
   tabs.innerHTML = `<button id="prev" ${s.index ? '' : 'disabled'}>前へ</button><button id="pal" class="count" aria-label="問題の一覧を開く">${pos} / ${list.length}</button><button id="next" class="primary">${last ? '終わる' : '次へ'}</button>`;
@@ -559,6 +644,12 @@ function answer(key, value) {
   const y = main.scrollTop;
   session.answers[key] = value;
   saveSession();
+  // 練習は答えた時点で正誤が決まるので、その場で記録する（イラスト問題は3つ答えたとき）。試験は採点のときに記録する
+  if (session.mode === 'practice' && slideDone(sl, session.answers)) {
+    const t = setFor(session), r = readReview();
+    applyResult(r, sl.id, sl.keys.every(k => session.answers[k] === expected(t, k)));
+    writeReview(r);
+  }
   // 試験モードの普通の問題は、答えたら次へ進む（前へで直せる）
   if (session.mode === 'exam' && sl.q && session.index < list.length - 1) { go(session.index + 1); return; }
   render();
@@ -576,7 +667,7 @@ function openPalette() {
   $('#cancel').onclick = closeSheet;
 }
 function openEnd() {
-  const s = session, rest = questionCount(setOf(s.set)) - answeredCount(s);
+  const s = session, rest = questionCount(setOf(s.set), s) - answeredCount(s);
   actionSheet(`${s.set} を終わりますか`, rest ? `まだ ${rest} 問 答えていません。答えていない問題は0点です。` : '',
     [{ label: '記録せずにやめる', danger: true, run: () => { session = null; drop(SESSION_KEY); view = null; tab = 'home'; render(); } },
      { label: '採点する', run: () => finish(false) },
@@ -593,6 +684,7 @@ function finish(timeUp) {
   const attempt = makeAttempt(s), history = readHistory();
   history.unshift(attempt);
   const saved = writeHistory(history);
+  if (s.mode === 'exam') { const r = readReview(); applyAttempt(r, attempt); writeReview(r); }
   reviewFilter = 'wrong';
   view = { type: 'review', attempt, fresh: true, saved, timeUp };
   tab = 'history';
@@ -600,7 +692,7 @@ function finish(timeUp) {
 }
 
 /* ---------- 結果と見直し ---------- */
-function reviewRow(t, q) {
+function reviewRow(t, q, shownNo = q.number) {
   const label = q.correct === true ? [CHECK + ' 正解', 'ok'] : q.correct === false ? [CROSS + ' 不正解', 'ng'] : ['未回答', 'none'];
   let title = '', body = '';
   if (q.items) {
@@ -615,7 +707,7 @@ function reviewRow(t, q) {
     title = d ? d.t : `問題${q.number}`;
     body = (d && d.src ? `<p class="ex">${esc(d.src)}</p>` : '') + (d ? `<p>${esc(d.t)}</p>` : '') + (d && d.img ? `<img class="q-img" src="${d.img}" alt="問題${q.number}の標識や図">` : '') + `<p class="ans">あなた：${q.answer || '未回答'}　正答：${q.correctAnswer}</p>` + (d ? `<p class="ex">${esc(d.e)}</p>` : '');
   }
-  return `<details class="row"><summary><b>${q.number}</b><span>${esc(title)}</span><i class="${label[1]}">${label[0]}</i>${CHEV}</summary><div class="row-body">${body}</div></details>`;
+  return `<details class="row"><summary><b>${shownNo}</b><span>${esc(title)}</span><i class="${label[1]}">${label[0]}</i>${CHEV}</summary><div class="row-body">${body}</div></details>`;
 }
 function renderReview() {
   const { attempt: a, fresh, saved, timeUp } = view, t = setFor(a);
@@ -625,10 +717,10 @@ function renderReview() {
   const verdict = a.mode === 'exam' && !t.practiceOnly ? (passed ? `<span class="good">${CHECK} 合格ライン到達</span>` : `<span class="bad">合格まであと ${PASS - a.score} 点</span>`) : '<span>練習の結果</span>';
   const wrong = a.questions.filter(q => q.correct !== true);
   const shown = reviewFilter === 'wrong' ? wrong : a.questions;
-  main.innerHTML = `<div class="score"><b>${a.score}<small> / ${a.maxScore}${a.kind === '教科書' ? '問正解' : '点'}</small></b>${verdict}
+  main.innerHTML = `<div class="score"><b>${a.score}<small> / ${a.maxScore}${onePoint(a.kind) ? '問正解' : '点'}</small></b>${verdict}
       ${timeUp ? '<p>時間切れで採点しました。</p>' : ''}${fresh && !saved ? '<p class="bad">この端末に保存できませんでした。</p>' : ''}</div>
     <div class="seg filter" role="group" aria-label="表示する問題"><button data-f="wrong" class="${reviewFilter === 'wrong' ? 'on' : ''}" aria-pressed="${reviewFilter === 'wrong'}">間違い・未回答 ${wrong.length}</button><button data-f="all" class="${reviewFilter === 'all' ? 'on' : ''}" aria-pressed="${reviewFilter === 'all'}">すべて ${a.questions.length}</button></div>
-    ${shown.length ? `<div class="list">${shown.map(q => reviewRow(t, q)).join('')}</div>` : '<div class="empty"><b>全問正解です</b></div>'}
+    ${shown.length ? `<div class="list">${shown.map(q => reviewRow(t, q, a.kind === '復習' ? a.questions.indexOf(q) + 1 : q.number)).join('')}</div>` : '<div class="empty"><b>全問正解です</b></div>'}
     <div class="list mt"><button class="row action danger" id="delThis">この記録を削除</button></div>`;
   main.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { const y = main.scrollTop; reviewFilter = b.dataset.f; render(); main.scrollTop = y; });
   $('#delThis').onclick = () => deleteAttempt(a);
@@ -723,11 +815,11 @@ function renderHistory() {
   if ($('#editBtn')) $('#editBtn').onclick = () => { const y = main.scrollTop; editing = !editing; renderHistory(); main.scrollTop = y; };
   if (!history.length) { main.innerHTML = '<div class="empty"><b>記録はありません</b><span>試験か練習を終えると、ここに残ります。</span></div>'; return; }
   // 特（仮免許）・No（本免許）・現象 ごとに分けて、それぞれ新しい順に並べる
-  const GROUPS = [['仮免許', '特（仮免許）'], ['本免許', 'No（本免許）'], ['現象', '現象'], ['教科書', '教科書の章の練習']];
+  const GROUPS = [['仮免許', '特（仮免許）'], ['本免許', 'No（本免許）'], ['現象', '現象'], ['教科書', '教科書の章の練習'], ['復習', '復習（まちがい・まよった）']];
   const kindOf = a => (setOf(a.set) || {}).kind || a.kind;
   const row = (a, i) => {
     const verdict = a.mode === 'exam' && !(setOf(a.set) || {}).practiceOnly ? (a.score >= PASS ? '・合格' : '・不合格') : '';
-    const inner = `<span class="main">${esc(a.set)}・${modeText(a.mode)}<small>${whenText(a)}${verdict}</small></span><span class="val"><b>${a.score}</b>${a.kind === '教科書' ? ` / ${a.maxScore}問` : ' 点'}</span>`;
+    const inner = `<span class="main">${esc(a.set)}・${modeText(a.mode)}<small>${whenText(a)}${verdict}</small></span><span class="val"><b>${a.score}</b>${onePoint(a.kind) ? ` / ${a.maxScore}問` : ' 点'}</span>`;
     return editing
       ? `<div class="row">${inner}<button class="row-del" data-del="${i}" aria-label="${esc(a.set)} ${whenText(a)} の記録を削除">削除</button></div>`
       : `<button class="row" data-i="${i}">${inner}${CHEV}</button>`;
@@ -774,11 +866,33 @@ function renderSettings() {
       <button class="row action" id="restore">バックアップから戻す</button></div>
     <p class="foot">記録はこの iPhone の中だけにあります。ほかの端末とは同期しません。ホーム画面のアイコンを消すと、記録も消えます。</p>
     <h2 class="h">実施状況</h2><div class="list"><button class="row action danger" id="delAll">実施状況をすべて削除</button></div>
+    <h2 class="h">復習</h2><div class="list">
+      <div class="row row-info"><span>まちがえた問題</span><span class="val">${Object.keys(readReview().wrong).length} 問</span></div>
+      <div class="row row-info"><span>まよった問題</span><span class="val">${Object.keys(readReview().unsure).length} 問</span></div>
+      <button class="row action danger" id="delReview">まちがい・まよったの記録を消す</button></div>
     <p class="foot" id="screenInfo"></p>`;
   showScreenInfo();
   $('#backup').onclick = exportBackup;
   $('#restore').onclick = () => $('#restoreFile').click();
   $('#delAll').onclick = confirmDeleteAll;
+  $('#delReview').onclick = confirmDeleteReview;
+}
+function confirmDeleteReview() {
+  const before = readReview(), n = Object.keys(before.wrong).length + Object.keys(before.unsure).length;
+  if (!n) { toast('消す記録はありません。'); return; }
+  actionSheet('まちがい・まよったの記録を消しますか', '実施状況は消えません。',
+    [{ label: '記録を消す', danger: true, run: () => {
+      if (!writeReview({ wrong: {}, unsure: {} })) { closeSheet(); toast('消せませんでした。もう一度試してください。'); return; }
+      render();
+      // 元に戻すときは、消したものだけを今の記録に足し戻す
+      toast('記録を消しました。', () => { writeReview(mergeReview(readReview(), before)); render(); });
+    } }], 'キャンセル');
+}
+// 今の記録にないものだけを足す
+function mergeReview(now, extra) {
+  extra = cleanReview(extra);
+  ['wrong', 'unsure'].forEach(k => Object.entries(extra[k]).forEach(([id, v]) => { if (!(id in now[k])) now[k][id] = v; }));
+  return now;
 }
 // 実機で高さを確かめるための一時的な表示。直ったことを確かめたら消す
 function showScreenInfo() {
@@ -798,7 +912,7 @@ function downloadFile(file) {
   markBackedUp();
 }
 function exportBackup() {
-  const payload = { app: 'gakuka-study-history', version: 1, exportedAt: new Date().toISOString(), attempts: readHistory(), textbookRead: readMarks() };
+  const payload = { app: 'gakuka-study-history', version: 1, exportedAt: new Date().toISOString(), attempts: readHistory(), textbookRead: readMarks(), review: readReview() };
   const name = `gakuka-study-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(payload, null, 2)], name, { type: 'application/json' });
   if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -809,8 +923,8 @@ function checkAttempt(a) {
   const t = a && setOf(a.set);
   if (!t || !hasSet(a) || !['exam', 'practice'].includes(a.mode) || !Number.isFinite(Date.parse(a.date)) || !Array.isArray(a.questions)) throw Error('読み込めない記録が入っています。');
   if (t.practiceOnly && a.mode !== 'practice') throw Error('練習のみのセットに試験の記録が入っています。');
-  const nq = t.pool ? t.qCount : t.q.length;
-  if (a.questions.length !== questionCount(t) || !Number.isInteger(a.score) || a.score < 0) throw Error('記録の問題数か得点が正しくありません。');
+  const nq = t.dynamic ? a.picks.q.length : t.pool ? t.qCount : t.q.length;
+  if (a.questions.length !== questionCount(t, a) || !Number.isInteger(a.score) || a.score < 0) throw Error('記録の問題数か得点が正しくありません。');
   a.questions.forEach((q, i) => {
     const ill = i >= nq, number = ill ? 91 + i - nq : i + 1;
     if (!isObj(q) || q.number !== number || !Number.isInteger(q.points) || !Number.isInteger(q.maxPoints) || ![null, true, false].includes(q.correct)) throw Error('問題ごとの記録が正しくありません。');
@@ -820,7 +934,7 @@ function checkAttempt(a) {
     } else if (!mark(q.answer)) throw Error('問題ごとの記録が正しくありません。');
   });
   const max = a.questions.reduce((sum, q) => sum + q.maxPoints, 0);
-  if (a.questions.reduce((sum, q) => sum + q.points, 0) !== a.score || (t.kind !== '教科書' && max !== 100)) throw Error('合計の得点が合いません。');
+  if (a.questions.reduce((sum, q) => sum + q.points, 0) !== a.score || (!onePoint(t.kind) && max !== 100)) throw Error('合計の得点が合いません。');
   return { id: a.id, date: new Date(a.date).toISOString(), set: t.name, kind: t.kind, mode: a.mode, score: a.score, maxScore: max, questions: a.questions, ...(a.picks ? { picks: a.picks } : {}) };
 }
 $('#restoreFile').onchange = async e => {
@@ -841,6 +955,11 @@ $('#restoreFile').onchange = async e => {
       Object.entries(data.textbookRead).forEach(([id, v]) => { if (BOOK.some(c => c.id === id) && typeof v === 'string' && !m[id]) m[id] = v; });
       save(READ_KEY, m);
     }
+    // 復習の記録。バックアップに入っていれば足し、入っていない古いバックアップは、戻した記録からたどる
+    const review = readReview();
+    if (isObj(data.review)) mergeReview(review, data.review);
+    else fresh.slice().sort((a, b) => Date.parse(a.date) - Date.parse(b.date)).forEach(a => { try { applyAttempt(review, a); } catch {} });
+    writeReview(review);
     rescoreHistory();
     render();
     toast(`${fresh.length} 件を戻しました。${incoming.length - fresh.length ? `${incoming.length - fresh.length} 件はすでにあります。` : ''}`);
@@ -884,6 +1003,26 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && session && session.mode === 'exam' && remaining(session) <= 0) finish(true);
 });
 if (session && session.mode === 'exam' && remaining(session) <= 0) finish(true); else render();
+</script>
+
+<style>html,body{overscroll-behavior:none}</style>
+<script>
+(function () {
+  function canScroll(el) {
+    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      var s = getComputedStyle(el);
+      if (/(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 1) return true;
+      if (/(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth + 1) return true;
+    }
+    return false;
+  }
+  document.addEventListener('touchmove', function (e) {
+    if (e.touches.length > 1) return;
+    var t = e.target;
+    if (t.closest && t.closest('input,textarea,select,[contenteditable]')) return;
+    if (!canScroll(t)) e.preventDefault();
+  }, { passive: false });
+})();
 </script>
 
 <script>
