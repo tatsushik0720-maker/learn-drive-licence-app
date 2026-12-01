@@ -66,12 +66,14 @@ main{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-ove
 .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:50px;padding:5px 0 3px;border:0;background:none;color:var(--sub);font-size:11px;font-weight:500;line-height:1.2}
 .tab.on{color:var(--tint)}
 .tab:active{opacity:.5}
-.tabs.nav{gap:8px;padding:8px 12px 0}
-.nav button{flex:1;min-height:48px;margin-bottom:8px;border:0;border-radius:14px;background:none;color:var(--tint);font-size:var(--body);font-weight:500}
-.nav button:active{opacity:.5}
-.nav button:disabled{color:var(--ter);opacity:1}
-.nav .primary{background:var(--tint-fill);color:#fff;font-weight:600}
-.nav .count{background:var(--fill);color:var(--ink);font-variant-numeric:tabular-nums}
+.tabs.nav{gap:8px;padding:8px 12px 0;background:var(--bg);border-top:0}
+.nav button{display:flex;align-items:center;justify-content:center;flex:none;width:60px;height:64px;margin-bottom:22px;padding:0;border:0;border-radius:22px;background:var(--card);color:var(--tint);box-shadow:0 1px 2px rgba(0,0,0,.06),0 4px 12px rgba(20,40,90,.12);font-size:var(--body);font-weight:500}
+.nav button:active{transform:scale(.96);opacity:.8}
+.nav button:disabled{color:var(--ter);opacity:1;transform:none}
+.nav button svg{flex:none}
+.nav .primary{flex:1;width:auto;gap:4px;background:var(--tint-fill);color:#fff;font-size:20px;font-weight:700;letter-spacing:.08em;box-shadow:0 6px 14px rgba(10,99,209,.35)}
+.nav .count{flex-direction:column;gap:3px;color:var(--sub);font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+.nav .count span{color:var(--ink)}
 
 /* 表（iOS の設定画面と同じ、角丸のまとまり） */
 .h{margin:22px 16px 6px;font-size:var(--foot);font-weight:400;color:var(--sub)}
@@ -738,12 +740,34 @@ function renderExam() {
   $('#unsureBtn').onclick = () => toggleUnsure(sl);
   tabs.className = 'tabs nav';
   const last = s.index === list.length - 1;
-  tabs.innerHTML = `<button id="prev" ${s.index ? '' : 'disabled'}>前へ</button><button id="pal" class="count" aria-label="問題の一覧を開く">${pos} / ${list.length}</button><button id="next" class="primary">${last ? '終わる' : '次へ'}</button>`;
+  tabs.innerHTML = `<button id="prev" aria-label="前へ" ${s.index ? '' : 'disabled'}>${NAV_ICON.prev}</button><button id="pal" class="count" aria-label="問題の一覧を開く（${pos}問目 / ${list.length}）">${NAV_ICON.grid}<span>${pos}/${list.length}</span></button><button id="next" class="primary">${last ? '終わる' : '次へ'}${last ? '' : NAV_ICON.next}</button>`;
   $('#prev').onclick = () => go(s.index - 1);
   $('#next').onclick = () => last ? openEnd() : go(s.index + 1);
   $('#pal').onclick = openPalette;
 }
-function go(i) { session.index = i; saveSession(); render(); main.scrollTop = 0; }
+const NAV_ICON = {
+  prev: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  next: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+  grid: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>',
+};
+function go(i, dir) {
+  session.index = i; saveSession(); render(); main.scrollTop = 0;
+  // はらって移ったときは、進んだ向きから軽くすべり込ませる
+  if (dir && main.animate && !matchMedia('(prefers-reduced-motion:reduce)').matches) main.animate([{ transform: `translateX(${dir * 28}px)`, opacity: .35 }, { transform: 'none', opacity: 1 }], { duration: 170, easing: 'ease-out' });
+}
+// 問題を解いている間は、左右にはらって前後の問題へ移れる（左へはらうと次へ）
+(function swipeNav() {
+  let x0 = 0, y0 = 0, t0 = 0, on = false;
+  main.addEventListener('touchstart', e => { on = e.touches.length === 1; if (on) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); } }, { passive: true });
+  main.addEventListener('touchend', e => {
+    if (!on || !session || !tabs.classList.contains('nav') || !document.getElementById('next')) return;
+    on = false;
+    const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 2 || Date.now() - t0 > 700) return;
+    const n = sessionSlides(session).length, i = session.index + (dx < 0 ? 1 : -1);
+    if (i >= 0 && i < n) go(i, dx < 0 ? 1 : -1);
+  }, { passive: true });
+})();
 function answer(key, value) {
   const list = sessionSlides(session), sl = list[session.index];
   const y = main.scrollTop;
