@@ -110,6 +110,22 @@ button.row:active{background:var(--press)}
 .q-text{font-size:var(--body);line-height:1.6}
 .q-img{display:block;margin:12px auto 0;max-width:100%;max-height:190px;border-radius:10px;background:var(--fill)}
 .q-img.wide{width:100%;max-height:none}
+.q-img,.figs img{cursor:zoom-in}
+/* 危険予測の絵は、画面の端から端まで広げて、押すと大きく開く */
+.zoom-wrap{position:relative;margin-top:12px}
+.zoom-wrap .q-img{margin:0}
+main>.zoom-wrap{margin:12px -16px 0}
+main>.zoom-wrap .q-img{border-radius:0}
+.zoom-tag{display:flex;align-items:center;justify-content:center;gap:4px;padding-top:6px;color:var(--tint);font-size:13px;font-weight:600;pointer-events:none}
+#zoom{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;background:#000;color:#fff}
+#zoom,#zoom *{touch-action:none;-webkit-user-select:none;user-select:none}
+#zoomStage{position:relative;flex:1;min-height:0;overflow:hidden;margin-top:env(safe-area-inset-top,0px)}
+#zoomImg{position:absolute;left:50%;top:50%;max-width:none;background:#fff;transform-origin:center;will-change:transform;-webkit-user-drag:none;-webkit-touch-callout:none}
+#zoomHint{margin:0;padding:6px 16px 0;text-align:center;font-size:12px;color:rgba(255,255,255,.6)}
+#zoomBar{display:flex;gap:8px;padding:10px 12px calc(14px + env(safe-area-inset-bottom,0px))}
+#zoomBar button{flex:1;height:54px;border:0;border-radius:18px;background:rgba(255,255,255,.16);color:#fff;font-size:16px;font-weight:700}
+#zoomBar button:active{opacity:.6}
+#zoomBar #zoomClose{background:#fff;color:#000}
 .marks{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
 .mark{min-height:72px;padding:8px;border:0;border-radius:14px;background:var(--card);font-size:1.765rem;font-weight:500;line-height:1}
 .mark span{display:block;margin-top:5px;font-size:var(--foot);font-weight:500;color:var(--sub)}
@@ -205,7 +221,7 @@ button:focus-visible,summary:focus-visible{outline:2px solid var(--tint);outline
 @media (display-mode: standalone) {
   html:root{height:100%}
   html body{height:min(100lvh,calc(100% + env(safe-area-inset-top,0px)))}
-  #sheetWrap#sheetWrap{height:min(100lvh,calc(100% + env(safe-area-inset-top,0px)))}
+  #sheetWrap#sheetWrap,#zoom#zoom{height:min(100lvh,calc(100% + env(safe-area-inset-top,0px)))}
 }
 /* 教科書 */
 .search{display:block;width:100%;min-height:44px;margin:4px 0 6px;padding:8px 12px;border:0;border-radius:10px;background:var(--fill);color:var(--ink);font-size:16px;-webkit-appearance:none;appearance:none}
@@ -268,7 +284,7 @@ body{position:absolute;top:0;right:0;bottom:0;left:0;height:auto;padding-top:env
 @media (display-mode: standalone) {
   html{position:static;height:100lvh;overflow:visible}
   body{position:static;height:100lvh;overflow:visible}
-  #sheetWrap{bottom:auto;height:100lvh}
+  #sheetWrap,#zoom{bottom:auto;height:100lvh}
   .top{padding-top:16px}
 }
 </style>
@@ -281,6 +297,7 @@ body{position:absolute;top:0;right:0;bottom:0;left:0;height:auto;padding-top:env
 <main id="main"></main>
 <nav class="tabs" id="tabs"></nav>
 <div id="sheetWrap" hidden><div id="sheet" role="dialog" aria-modal="true"></div></div>
+<div id="zoom" role="dialog" aria-modal="true" aria-label="絵を大きく見る" hidden><div id="zoomStage"><img id="zoomImg" alt="" draggable="false"></div><p id="zoomHint">2本の指で広げると拡大。2回タップでも拡大できます</p><div id="zoomBar"><button id="zoomRot">横向きで大きく</button><button id="zoomClose">閉じる</button></div></div>
 <div id="toast" role="status" hidden></div>
 <input id="restoreFile" type="file" accept="application/json,.json" hidden>
 
@@ -522,6 +539,7 @@ function barHeader(left, title, sub, right) {
   topIn.innerHTML = `<div class="left">${left}</div><h1>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</h1><div class="right">${right}</div>`;
 }
 function render() {
+  closeZoom();
   clearInterval(tick);
   closeSheet();
   if (view && view.type === 'exam') return renderExam();
@@ -733,7 +751,7 @@ function renderExam() {
       ${unsureButton(sl)}${markButtons(sl.keys[0], s.mode === 'practice' && !!s.answers[sl.keys[0]])}${feedback(t, sl.keys[0], sl.q.e)}`;
   } else {
     main.innerHTML = `<div class="q-no">${s.order ? `${pos}問目・` : ''}イラスト問題 ${sl.scene.src || sl.number}（3つとも正解で${onePoint(t.kind) ? '1問正解' : '2点'}）</div><p class="q-text">${esc(sl.scene.stem)}</p>
-      <img class="q-img wide" src="${sl.scene.img}" alt="問題${sl.number}のイラスト">${unsureButton(sl)}
+      <div class="zoom-wrap"><img class="q-img wide" src="${sl.scene.img}" alt="問題${sl.number}のイラスト">${ZOOM_TAG}</div>${unsureButton(sl)}
       ${sl.scene.items.map((it, j) => `<div class="item"><p class="q-text"><b>問${j + 1}</b> ${esc(it.t)}</p>${markButtons(sl.keys[j], s.mode === 'practice' && !!s.answers[sl.keys[j]])}${feedback(t, sl.keys[j], it.e)}</div>`).join('')}`;
   }
   main.querySelectorAll('.mark').forEach(b => b.onclick = () => answer(b.dataset.k, b.dataset.v));
@@ -745,6 +763,7 @@ function renderExam() {
   $('#next').onclick = () => last ? openEnd() : go(s.index + 1);
   $('#pal').onclick = openPalette;
 }
+const ZOOM_TAG = '<span class="zoom-tag"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21M10.5 8v5M8 10.5h5"/></svg>絵を押すと大きく見られます</span>';
 const NAV_ICON = {
   prev: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   next: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
@@ -827,7 +846,7 @@ function reviewRow(t, q, shownNo = q.number) {
   if (q.items) {
     const scene = t && t.ill && t.ill[q.number - 91];
     title = scene ? scene.stem : 'イラスト問題';
-    body = (scene && scene.src ? `<p class="ex">${esc(scene.src)}</p>` : '') + (scene ? `<p>${esc(scene.stem)}</p><img class="q-img wide" src="${scene.img}" alt="問題${q.number}のイラスト">` : '') + q.items.map((it, j) => {
+    body = (scene && scene.src ? `<p class="ex">${esc(scene.src)}</p>` : '') + (scene ? `<p>${esc(scene.stem)}</p><div class="zoom-wrap"><img class="q-img wide" src="${scene.img}" alt="問題${q.number}のイラスト">${ZOOM_TAG}</div>` : '') + q.items.map((it, j) => {
       const d = scene && scene.items[j];
       return `<div class="sub-item"><p>問${it.item} ${d ? esc(d.t) : ''}</p><p class="ans">あなた：${it.answer || '未回答'}　正答：${it.correctAnswer}</p>${d ? `<p class="ex">${esc(d.e)}</p>` : ''}</div>`;
     }).join('');
@@ -1105,6 +1124,77 @@ $('#restoreFile').onchange = async e => {
     toast(`${fresh.length} 件を戻しました。${incoming.length - fresh.length ? `${incoming.length - fresh.length} 件はすでにあります。` : ''}`);
   } catch (err) { toast(err instanceof SyntaxError ? 'ファイルを読めませんでした。' : err.message); }
 };
+
+/* ---------- 絵を大きく見る ---------- */
+// 絵を押すと画面いっぱいに開く。2本の指で拡大、1本の指で動かす、2回タップで拡大と元の大きさを切り替える
+function closeZoom() { const z = document.getElementById('zoom'); if (z) z.hidden = true; }
+(function zoomView() {
+  const wrap = $('#zoom'), stage = $('#zoomStage'), img = $('#zoomImg'), rotBtn = $('#zoomRot');
+  const ROT_KEY = 'gakka-zoom-rot', MAX = 6;
+  let s = 1, x = 0, y = 0, rot = false, w0 = 0, h0 = 0, lastTap = 0, moved = false;
+  const pts = new Map();
+  const wide = () => img.naturalWidth > img.naturalHeight * 1.3 && stage.clientHeight > stage.clientWidth;
+  const fit = () => {
+    const W = stage.clientWidth, H = stage.clientHeight, ar = img.naturalWidth / img.naturalHeight || 1;
+    w0 = rot ? Math.min(H, W * ar) : Math.min(W, H * ar); h0 = w0 / ar;
+    img.style.width = w0 + 'px'; img.style.height = h0 + 'px';
+  };
+  const apply = anim => {
+    const W = stage.clientWidth, H = stage.clientHeight, dw = (rot ? h0 : w0) * s, dh = (rot ? w0 : h0) * s;
+    const mx = Math.max(0, (dw - W) / 2), my = Math.max(0, (dh - H) / 2);
+    x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+    img.style.transition = anim && !matchMedia('(prefers-reduced-motion:reduce)').matches ? 'transform .2s ease-out' : 'none';
+    img.style.transform = `translate(calc(-50% + ${x}px),calc(-50% + ${y}px)) rotate(${rot ? 90 : 0}deg) scale(${s})`;
+  };
+  // 指の下の場所が動かないように拡大する（cx, cy は画面の中心からの位置）
+  const zoomAt = (ns, cx, cy, anim) => {
+    ns = Math.max(1, Math.min(MAX, ns));
+    x = cx - (cx - x) * ns / s; y = cy - (cy - y) * ns / s; s = ns;
+    apply(anim);
+  };
+  const center = e => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2]; };
+  const reset = anim => { s = 1; x = y = 0; fit(); apply(anim); rotBtn.hidden = !rot && !wide(); rotBtn.textContent = rot ? '元の向きに戻す' : '横向きで大きく'; };
+  const open = src => {
+    pts.clear(); wrap.hidden = false;
+    img.onload = () => { let keep = false; try { keep = localStorage.getItem(ROT_KEY) === '1'; } catch (e) {} rot = keep && wide(); reset(); };
+    if (img.getAttribute('src') === src && img.complete) img.onload(); else img.src = src;
+  };
+  document.addEventListener('click', e => {
+    const t = e.target.closest ? e.target.closest('img.q-img,.figs img') : null;
+    if (t && wrap.hidden) open(t.getAttribute('src'));
+  });
+  $('#zoomClose').onclick = closeZoom;
+  rotBtn.onclick = () => { rot = !rot; try { localStorage.setItem(ROT_KEY, rot ? '1' : '0'); } catch (e) {} reset(true); };
+  stage.addEventListener('pointerdown', e => {
+    if (!pts.size) moved = false;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  stage.addEventListener('pointermove', e => {
+    const p = pts.get(e.pointerId); if (!p) return;
+    const before = [...pts.values()].map(v => v.slice());
+    const dx = e.clientX - p[0], dy = e.clientY - p[1];
+    if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+    p[0] = e.clientX; p[1] = e.clientY;
+    const now = [...pts.values()];
+    if (now.length === 1) { if (moved) { x += dx; y += dy; apply(); } return; }
+    const d = a => Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]) || 1;
+    const mid = a => ({ clientX: (a[0][0] + a[1][0]) / 2, clientY: (a[0][1] + a[1][1]) / 2 });
+    const [bx, by] = center(mid(before)), [cx, cy] = center(mid(now));
+    moved = true; x += cx - bx; y += cy - by;
+    zoomAt(s * d(now) / d(before), cx, cy);
+  });
+  const up = e => {
+    if (!pts.delete(e.pointerId) || pts.size || moved || e.type === 'pointercancel') return;
+    const t = Date.now();
+    if (t - lastTap < 320) { lastTap = 0; const [cx, cy] = center(e); if (s > 1.05) { s = 1; x = y = 0; apply(true); } else zoomAt(2.5, cx, cy, true); }
+    else lastTap = t;
+  };
+  stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+  stage.addEventListener('wheel', e => { e.preventDefault(); const [cx, cy] = center(e); zoomAt(s * (e.deltaY < 0 ? 1.15 : 1 / 1.15), cx, cy); }, { passive: false });
+  addEventListener('resize', () => { if (!wrap.hidden) reset(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeZoom(); });
+})();
 
 /* ---------- シートと知らせ ---------- */
 function openSheet(html, cls = '') {
